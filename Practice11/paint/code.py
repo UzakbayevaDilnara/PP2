@@ -1,156 +1,274 @@
-import random
+import math
+import sys
 
 import pygame
-from pygame.locals import *
+
+WHITE = (255, 255, 255)
+BLACK = (0, 0, 0)
+
+SIZES = [2, 5, 10]
+
+SHAPE_TOOLS = {"Rect", "Circle", "Square", "R-Tri", "Eq-Tri", "Rhombus"}
+
+
+def shape_points(tool, start, end):
+    x0, y0 = start
+    x1, y1 = end
+
+    if tool == "R-Tri":
+        return [(x0, y0), (x0, y1), (x1, y1)]
+
+    if tool == "Eq-Tri":
+        base = x1 - x0
+        h = abs(base) * math.sqrt(3) / 2
+        apex_y = y1 - h if y0 <= y1 else y1 + h
+        return [(x0, y1), (x1, y1), ((x0 + x1) / 2, apex_y)]
+
+    if tool == "Rhombus":
+        mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+        return [(mx, y0), (x1, my), (mx, y1), (x0, my)]
+
+    return []
+
+
+def draw_shape(surf, tool, color, start, end, width):
+    x0, y0 = start
+    x1, y1 = end
+
+    if tool == "Rect":
+        rect = pygame.Rect(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
+        pygame.draw.rect(surf, color, rect, width)
+
+    elif tool == "Square":
+        side = min(abs(x1 - x0), abs(y1 - y0))
+        sx = x0 if x1 >= x0 else x0 - side
+        sy = y0 if y1 >= y0 else y0 - side
+        pygame.draw.rect(surf, color, pygame.Rect(sx, sy, side, side), width)
+
+    elif tool == "Circle":
+        radius = int(math.hypot(x1 - x0, y1 - y0))
+        if radius > 0:
+            pygame.draw.circle(surf, color, start, radius, width)
+
+    elif tool in ("R-Tri", "Eq-Tri", "Rhombus"):
+        pygame.draw.polygon(surf, color, shape_points(tool, start, end), width)
+
+
+def draw_stroke(surf, color, p0, p1, width):
+    pygame.draw.line(surf, color, p0, p1, width)
+    if width > 2:
+        pygame.draw.circle(surf, color, p1, width // 2)
 
 pygame.init()
 
-WIDTH, HEIGHT = 600, 400
-CELL = 10
-FOODS_PER_LEVEL = 3
-BASE_FPS = 5
-FPS_STEP = 2
-FOOD_LIFETIME = 7000
+WIDTH, HEIGHT = 1000, 720
+TOOLBAR_H = 104
+CANVAS_W, CANVAS_H = WIDTH, HEIGHT - TOOLBAR_H
+FPS = 60
 
-FOOD_COLORS = {
-    1: (200, 120, 0),
-    2: (0, 120, 220),
-    3: (180, 0, 180),
-}
+GRAY = (225, 225, 225)
+DARK = (70, 70, 70)
+HILITE = (120, 180, 255)
+
+PALETTE = [
+    (0, 0, 0), (255, 255, 255), (128, 128, 128), (200, 0, 0),
+    (255, 120, 0), (255, 220, 0), (0, 170, 0), (0, 200, 200),
+    (0, 90, 220), (120, 0, 200), (230, 80, 160), (130, 80, 30),
+]
+
+TOOLS = [
+    ("Pencil", pygame.K_p), ("Rect", pygame.K_r), ("Circle", pygame.K_c),
+    ("Eraser", pygame.K_x),
+    ("Square", pygame.K_s), ("R-Tri", pygame.K_t), ("Eq-Tri", pygame.K_e),
+    ("Rhombus", pygame.K_h),
+]
 
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
-pygame.display.set_caption("Snake")
+pygame.display.set_caption("Paint")
 clock = pygame.time.Clock()
-font = pygame.font.SysFont("arial", 20)
-small_font = pygame.font.SysFont("arial", 16)
+ui_font = pygame.font.SysFont("arial", 15)
+small_font = pygame.font.SysFont("arial", 13)
 
-SNAKE_COLOR = (50, 200, 50)
-HEAD_COLOR = (20, 130, 20)
+BTN_W, BTN_H, BTN_GAP = 78, 32, 4
+tool_rects = [
+    pygame.Rect(6 + i * (BTN_W + BTN_GAP), 6, BTN_W, BTN_H)
+    for i in range(len(TOOLS))
+]
+SWATCH = 30
+palette_rects = [
+    pygame.Rect(6 + i * (SWATCH + 4), 46, SWATCH, SWATCH)
+    for i in range(len(PALETTE))
+]
+size_rects = [pygame.Rect(520 + i * 46, 44, 40, 34) for i in range(3)]
+cur_color_rect = pygame.Rect(720, 44, 34, 34)
 
-wall_rect = pygame.Rect(200, 200, 60, 60)
+canvas = pygame.Surface((CANVAS_W, CANVAS_H))
+canvas.fill(WHITE)
+history = []
+
+tool = "Pencil"
+color = BLACK
+size_idx = 1
+dragging = False
+start_pos = None
+last_pos = None
 
 
-def create_food(segments):
-    while True:
-        x = random.randrange(0, WIDTH, CELL)
-        y = random.randrange(0, HEIGHT, CELL)
-        food_rect = pygame.Rect(x, y, CELL, CELL)
-        on_snake = [x, y] in segments
-        on_wall = food_rect.colliderect(wall_rect)
-        if not on_snake and not on_wall:
-            break
-
-    # Task 1: Randomly generating food with different weights
-    weight = random.choices([1, 2, 3], weights=[60, 30, 10])[0]
-    spawn_time = pygame.time.get_ticks()
-    return [x, y, weight, spawn_time]
+def push_history():
+    history.append(canvas.copy())
+    if len(history) > 20:
+        history.pop(0)
 
 
-def show_game_over(reason, score, level):
-    screen.fill((125, 20, 20))
-    lines = ["Game Over! " + reason,
-             "Score: " + str(score) + "   Level: " + str(level)]
-    for i, line in enumerate(lines):
-        text = font.render(line, True, (255, 255, 255))
-        screen.blit(text, text.get_rect(center=(WIDTH // 2, HEIGHT // 2 - 15 + i * 30)))
+def to_canvas(pos):
+    return pos[0], pos[1] - TOOLBAR_H
+
+
+def clamp_to_canvas(pos):
+    return (max(0, min(CANVAS_W - 1, pos[0])),
+            max(0, min(CANVAS_H - 1, pos[1])))
+
+
+def in_canvas(pos):
+    return pos[1] >= TOOLBAR_H
+
+
+def handle_toolbar_click(pos):
+    global tool, color, size_idx
+    for r, (name, _) in zip(tool_rects, TOOLS):
+        if r.collidepoint(pos):
+            tool = name
+            return
+    for r, c in zip(palette_rects, PALETTE):
+        if r.collidepoint(pos):
+            color = c
+            return
+    for i, r in enumerate(size_rects):
+        if r.collidepoint(pos):
+            size_idx = i
+            return
+
+
+def stroke_width():
+    return SIZES[size_idx] * (3 if tool == "Eraser" else 1)
+
+
+def draw_toolbar():
+    pygame.draw.rect(screen, GRAY, (0, 0, WIDTH, TOOLBAR_H))
+    pygame.draw.line(screen, DARK, (0, TOOLBAR_H - 1), (WIDTH, TOOLBAR_H - 1))
+
+    for r, (name, key) in zip(tool_rects, TOOLS):
+        active = name == tool
+        pygame.draw.rect(screen, HILITE if active else WHITE, r, border_radius=4)
+        pygame.draw.rect(screen, DARK, r, 2 if active else 1, border_radius=4)
+        label = ui_font.render(name, True, BLACK)
+        screen.blit(label, label.get_rect(center=(r.centerx, r.centery - 4)))
+        hint = small_font.render(pygame.key.name(key).upper(), True, DARK)
+        screen.blit(hint, hint.get_rect(center=(r.centerx, r.bottom - 7)))
+
+    for r, c in zip(palette_rects, PALETTE):
+        pygame.draw.rect(screen, c, r)
+        pygame.draw.rect(screen, HILITE if c == color else DARK, r,
+                         3 if c == color else 1)
+
+    for i, r in enumerate(size_rects):
+        active = i == size_idx
+        pygame.draw.rect(screen, HILITE if active else WHITE, r, border_radius=4)
+        pygame.draw.rect(screen, DARK, r, 2 if active else 1, border_radius=4)
+        pygame.draw.circle(screen, BLACK, r.center, SIZES[i] // 2 + 1)
+        n = small_font.render(str(i + 1), True, DARK)
+        screen.blit(n, (r.x + 3, r.y + 1))
+
+    screen.blit(ui_font.render("Size:", True, BLACK), (470, 52))
+    screen.blit(ui_font.render("Color:", True, BLACK), (668, 52))
+    pygame.draw.rect(screen, color, cur_color_rect)
+    pygame.draw.rect(screen, BLACK, cur_color_rect, 2)
+
+    info = f"Tool: {tool}   Size: {SIZES[size_idx]} px   [1/2/3] size   [Ctrl+Z] undo"
+    screen.blit(ui_font.render(info, True, BLACK), (8, 84))
+
+
+def render():
+    screen.fill(WHITE)
+    view = canvas
+
+    if dragging and tool in SHAPE_TOOLS and start_pos and last_pos:
+        view = canvas.copy()
+        draw_shape(view, tool, color, start_pos, last_pos, SIZES[size_idx])
+
+    screen.blit(view, (0, TOOLBAR_H))
+    draw_toolbar()
     pygame.display.flip()
-    pygame.time.delay(3000)
 
 
-segments = [[50, 50], [60, 50], [70, 50], [80, 50]]
-direction = "r"
-next_dir = "r"
-opposite = {"r": "l", "l": "r", "u": "d", "d": "u"}
-keys_to_dir = {K_UP: "u", K_DOWN: "d", K_LEFT: "l", K_RIGHT: "r"}
+def main():
+    global tool, color, size_idx, dragging, start_pos, last_pos
 
-food = create_food(segments)
-score = 0
-level = 1
-pending_growth = 0
-foods_eaten = 0
+    running = True
+    while running:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
 
-running = True
+            elif event.type == pygame.KEYDOWN:
+                ctrl = event.mod & pygame.KMOD_CTRL
 
-while running:
-    for event in pygame.event.get():
-        if event.type == pygame.QUIT:
-            running = False
-        if event.type == pygame.KEYDOWN:
-            if event.key in keys_to_dir and keys_to_dir[event.key] != opposite[direction]:
-                next_dir = keys_to_dir[event.key]
+                if ctrl and event.key == pygame.K_z:
+                    if history:
+                        canvas.blit(history.pop(), (0, 0))
+                    continue
 
-    direction = next_dir
+                if event.key == pygame.K_1:
+                    size_idx = 0
+                elif event.key == pygame.K_2:
+                    size_idx = 1
+                elif event.key == pygame.K_3:
+                    size_idx = 2
+                elif event.key == pygame.K_ESCAPE:
+                    dragging = False
+                else:
+                    for name, key in TOOLS:
+                        if event.key == key:
+                            tool = name
 
-    head_x, head_y = segments[-1]
-    if direction == "r":
-        head_x += CELL
-    elif direction == "l":
-        head_x -= CELL
-    elif direction == "u":
-        head_y -= CELL
-    elif direction == "d":
-        head_y += CELL
-    new_head = [head_x, head_y]
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if not in_canvas(event.pos):
+                    handle_toolbar_click(event.pos)
+                    continue
+                cpos = to_canvas(event.pos)
 
-    hit_border = head_x < 0 or head_x + CELL > WIDTH or head_y < 0 or head_y + CELL > HEIGHT
-    hit_wall = pygame.Rect(head_x, head_y, CELL, CELL).colliderect(wall_rect)
-    hit_self = new_head in segments[1:]
+                if tool in ("Pencil", "Eraser"):
+                    push_history()
+                    dragging = True
+                    last_pos = cpos
+                    col = WHITE if tool == "Eraser" else color
+                    pygame.draw.circle(canvas, col, cpos, max(1, stroke_width() // 2))
+                else:
+                    dragging = True
+                    start_pos = cpos
+                    last_pos = cpos
 
-    if hit_border or hit_wall or hit_self:
-        if hit_border:
-            reason = "You hit the border."
-        elif hit_wall:
-            reason = "You hit the wall."
-        else:
-            reason = "You bit yourself."
-        show_game_over(reason, score, level)
-        running = False
-        continue
+            elif event.type == pygame.MOUSEMOTION and dragging:
+                cpos = clamp_to_canvas(to_canvas(event.pos))
+                if tool in ("Pencil", "Eraser"):
+                    col = WHITE if tool == "Eraser" else color
+                    draw_stroke(canvas, col, last_pos, cpos, stroke_width())
+                last_pos = cpos
 
-    segments.append(new_head)
-    if new_head == [food[0], food[1]]:
-        score += food[2]
-        pending_growth += food[2]
-        foods_eaten += 1
-        food = create_food(segments)
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                if dragging and tool in SHAPE_TOOLS and start_pos:
+                    push_history()
+                    end = clamp_to_canvas(to_canvas(event.pos))
+                    draw_shape(canvas, tool, color, start_pos, end, SIZES[size_idx])
+                dragging = False
+                start_pos = None
 
-        if foods_eaten % FOODS_PER_LEVEL == 0:
-            level += 1
+        render()
+        clock.tick(FPS)
 
-    if pending_growth > 0:
-        pending_growth -= 1
-    else:
-        segments.pop(0)
+    pygame.quit()
+    sys.exit()
 
-    # Task 2: Foods which are disappearing after some time(timer)
-    time_left = FOOD_LIFETIME - (pygame.time.get_ticks() - food[3])
-    if time_left <= 0:
-        food = create_food(segments)
-        time_left = FOOD_LIFETIME
 
-    fps = BASE_FPS + (level - 1) * FPS_STEP
-
-    screen.fill((255, 255, 255))
-    pygame.draw.rect(screen, (110, 110, 110), wall_rect)
-    pygame.draw.rect(screen, (60, 60, 60), wall_rect, 3)
-
-    for segment in segments[:-1]:
-        pygame.draw.rect(screen, SNAKE_COLOR, pygame.Rect(segment[0], segment[1], CELL - 1, CELL - 1))
-    pygame.draw.rect(screen, HEAD_COLOR, pygame.Rect(new_head[0], new_head[1], CELL - 1, CELL - 1))
-
-    pygame.draw.rect(screen, FOOD_COLORS[food[2]], pygame.Rect(food[0], food[1], CELL - 1, CELL - 1))
-
-    score_text = font.render("Score: " + str(score), True, (0, 0, 0))
-    level_text = font.render("Level: " + str(level), True, (0, 0, 0))
-    screen.blit(score_text, (10, 0))
-    screen.blit(level_text, (WIDTH - level_text.get_width() - 10, 0))
-
-    info = small_font.render(
-        "Food: +" + str(food[2]) + "   disappears in " + str(time_left // 1000 + 1) + " s",
-        True, FOOD_COLORS[food[2]])
-    screen.blit(info, (10, HEIGHT - 24))
-
-    pygame.display.flip()
-    clock.tick(fps)
-
-pygame.quit()
+if __name__ == "__main__":
+    main()
