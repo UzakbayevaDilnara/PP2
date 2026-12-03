@@ -1,1 +1,6 @@
+{
+  "snake_color": [60, 200, 90],
+  "grid": true,
+  "sound": true
+}
 
